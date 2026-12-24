@@ -59,7 +59,20 @@ app.use((req, res, next) => {
   const startMs = performance.now();
   const timestamp = new Date().toISOString();
   const clientIp = req.ip || req.socket?.remoteAddress || "unknown";
-  console.log(`[${timestamp}] --> ${req.method} ${req.originalUrl} (from ${clientIp})`);
+  const deviceId = req.get("x-device-id");
+  const contentLength = req.get("content-length");
+  const userAgent = req.get("user-agent");
+
+  const meta = [
+    `from=${clientIp}`,
+    deviceId ? `device=${deviceId}` : null,
+    contentLength ? `bytes=${contentLength}` : null,
+    userAgent ? `ua="${userAgent}"` : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  console.log(`[${timestamp}] --> ${req.method} ${req.originalUrl} (${meta})`);
 
   res.on("finish", () => {
     const durationMs = Math.round(performance.now() - startMs);

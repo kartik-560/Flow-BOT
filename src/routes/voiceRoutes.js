@@ -15,6 +15,9 @@ const rawWavParser = express.raw({
   limit: "2mb",
 });
 
+const deviceLogJsonParser = express.json({ limit: "64kb" });
+const deviceLogTextParser = express.text({ type: "text/plain", limit: "64kb" });
+
 /**
  * Public healthcheck endpoint.
  */
@@ -114,5 +117,63 @@ router.post("/voice-command", deviceAuth, rawWavParser, async (req, res) => {
     });
   }
 });
+
+/**
+ * Protected endpoint for ESP32-S3 to stream/post device-side logs to the server console.
+ * Accepts JSON ({ level, tag, message, ... } or { logs: [...] } or [...]) or text/plain.
+ */
+router.post(
+  "/device-logs",
+  deviceAuth,
+  deviceLogJsonParser,
+  deviceLogTextParser,
+  (req, res) => {
+    const deviceId =
+      req.get("x-device-id") || req.ip || req.socket?.remoteAddress || "esp32";
+    const ts = new Date().toISOString();
+
+    if (typeof req.body === "string") {
+      const lines = req.body
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length === 0) {
+        return res.status(400).json({ ok: false, error: "Empty log payload" });
+      }
+      for (const line of lines) {
+        console.log(`[${ts}] [DEVICE ${deviceId}] ${line}`);
+      }
+      return res.status(200).json({ ok: true, received: lines.length });
+    }
+
+    const entries = Array.isArray(req.body)
+      ? req.body
+      : Array.isArray(req.body?.logs)
+        ? req.body.logs
+        : req.body && typeof req.body === "object"
+          ? [req.body]
+          : [];
+
+    if (entries.length === 0) {
+      return res.status(400).json({ ok: false, error: "Empty or invalid log payload" });
+    }
+
+    for (const entry of entries) {
+      if (typeof entry === "string") {
+        console.log(`[${ts}] [DEVICE ${deviceId}] ${entry}`);
+        continue;
+      }
+      const level = String(entry?.level || "INFO").toUpperCase();
+      const tag = entry?.tag ? `[${entry.tag}] ` : "";
+      const message = entry?.message ?? entry?.msg ?? JSON.stringify(entry);
+      const { level: _l, tag: _t, message: _m, msg: _msg, ...rest } = entry || {};
+      const extra = Object.keys(rest).length > 0 ? ` ${JSON.stringify(rest)}` : "";
+      const logFn = level === "ERROR" || level === "ERR" ? console.error : console.log;
+      logFn(`[${ts}] [DEVICE ${deviceId}] [${level}] ${tag}${message}${extra}`);
+    }
+
+    return res.status(200).json({ ok: true, received: entries.length });
+  }
+);
 
 export default router;
