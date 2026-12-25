@@ -81,7 +81,20 @@ app.use((req, res, next) => {
     );
   });
 
+  if (!req.get("x-keep-alive")) {
+    resetInactivityTimer();
+  }
+
   next();
+});
+
+// Root health alias for Render health checks
+app.get("/health", (_req, res) => {
+  res.json({
+    ok: true,
+    service: "desk-bot-voice-gateway",
+    timestamp: new Date().toISOString(),
+  });
 });
 
 app.use("/api", voiceRoutes);
@@ -101,8 +114,58 @@ app.use((err, _req, res, _next) => {
   });
 });
 
+const KEEP_ALIVE_INACTIVITY_MS =
+  Number(process.env.KEEP_ALIVE_INTERVAL_MS) || 14 * 60 * 1000;
+const keepAliveBaseUrl = (
+  process.env.RENDER_EXTERNAL_URL ||
+  process.env.KEEP_ALIVE_URL ||
+  ""
+)
+  .trim()
+  .replace(/\/+$/, "");
+
+let inactivityTimer = null;
+
+function resetInactivityTimer() {
+  if (!keepAliveBaseUrl) return;
+  if (inactivityTimer) clearTimeout(inactivityTimer);
+
+  inactivityTimer = setTimeout(async () => {
+    const targetUrl = `${keepAliveBaseUrl}/api/health`;
+    try {
+      console.log(
+        `[keep-alive] 14m inactivity reached, pinging ${targetUrl}`
+      );
+      const res = await fetch(targetUrl, {
+        method: "GET",
+        headers: { "x-keep-alive": "1" },
+        signal: AbortSignal.timeout(10000),
+      });
+      console.log(`[keep-alive] Self-ping status=${res.status}`);
+    } catch (err) {
+      console.error("[keep-alive] Self-ping failed:", err?.message || err);
+    } finally {
+      resetInactivityTimer();
+    }
+  }, KEEP_ALIVE_INACTIVITY_MS);
+
+  inactivityTimer.unref();
+}
+
 app.listen(PORT, "0.0.0.0", () => {
   console.log(
     `[desk-bot-voice-gateway] Listening on http://0.0.0.0:${PORT} (voice=${process.env.GROQ_TTS_VOICE})`
   );
+  if (keepAliveBaseUrl) {
+    console.log(
+      `[keep-alive] Enabled: will ping ${keepAliveBaseUrl}/api/health after ${Math.round(
+        KEEP_ALIVE_INACTIVITY_MS / 60000
+      )}m of inactivity`
+    );
+    resetInactivityTimer();
+  } else {
+    console.log(
+      "[keep-alive] Disabled locally (set RENDER_EXTERNAL_URL or KEEP_ALIVE_URL to enable)"
+    );
+  }
 });
